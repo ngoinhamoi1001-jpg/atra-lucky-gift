@@ -156,13 +156,29 @@ var DB={
   hist:[{at:new Date(),rates:"Hoa 60%, Dây chuyền 20%, Nhẫn 20%"}]
 };
 var KEYS=["flower","necklace","ring"];
-var ALPHA="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-function newCode(){var a=new Uint32Array(6);crypto.getRandomValues(a);var s="";for(var i=0;i<6;i++)s+=ALPHA[a[i]%ALPHA.length];
-  var c="ATRA-XMAS-"+s;return DB.codes.some(function(x){return x.code===c})?newCode():c}
 function left(k){return DB.lim.unlimited?Infinity:DB.lim.max[k]-DB.codes.filter(function(c){return c.prize===k}).length}
-function pick(){var ks=KEYS.filter(function(k){return left(k)>0}),tot=0;if(!ks.length)return null;ks.forEach(function(k){tot+=DB.prizes[k].rate});var a=new Uint32Array(1);crypto.getRandomValues(a);var r=a[0]/4294967296*tot,acc=0;
-  for(var i=0;i<ks.length;i++){acc+=DB.prizes[ks[i]].rate;if(r<acc)return ks[i]}return ks[0]}
 function find(c){return DB.codes.filter(function(x){return x.code===c})[0]}
+
+/* ---- Kết nối máy chủ (dữ liệu được lưu trên mạng, không mất khi tải lại trang) ---- */
+var PW="";
+function api(action,data){var body=Object.assign({action:action,pw:PW},data||{});
+  return fetch("/api/app",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}).then(function(r){return r.json().catch(function(){return{error:"server"}})},function(){return{error:"network"}})}
+function bad(r){if(!r||!r.error)return false;
+  if(r.error==="auth"){PW="";$("#panel").classList.add("hide");$("#login").classList.remove("hide");$("#lerr").textContent="Phiên đăng nhập đã hết. Hãy đăng nhập lại."}
+  toast(r.error==="network"?"Mất kết nối. Bạn thử lại nhé!":r.error==="nokv"?"Chưa kết nối kho dữ liệu (xem hướng dẫn).":(r.msg||"Có lỗi xảy ra, bạn thử lại nhé!"));return true}
+function loadPublic(){return api("getPublic").then(function(r){if(r.error)return;
+  KEYS.forEach(function(k){var p=r.prizes&&r.prizes[k];if(p){DB.prizes[k].name=p.name;DB.prizes[k].img=p.img||null}});
+  if(r.ev)DB.ev=Object.assign({},DB.ev,r.ev);if(r.info)DB.info=r.info;applyEv();applyInfo()})}
+function loadAdmin(){return api("adminData").then(function(r){if(r.error)return r;var c=r.cfg;
+  KEYS.forEach(function(k){DB.prizes[k].name=c.prizes[k].name;DB.prizes[k].rate=c.prizes[k].rate;DB.prizes[k].img=r.imgs[k]||null});
+  DB.ev=c.ev;DB.info=c.info;DB.lim=c.lim;DB.hist=(c.hist||[]).map(function(x){return{at:new Date(x.at),rates:x.rates}});
+  DB.codes=r.codes.map(function(x){return{code:x.code,status:x.status,note:x.note||"",prize:x.prize||null,at:x.at?new Date(x.at):null,delivered:!!x.delivered}});
+  applyEv();applyInfo();return r})}
+function refresh(){return loadAdmin().then(function(r){if(r&&bad(r))return;render()})}
+function saveCfg(msg){var pz={};KEYS.forEach(function(k){pz[k]={name:DB.prizes[k].name,rate:DB.prizes[k].rate}});
+  return api("saveCfg",{cfg:{prizes:pz,ev:DB.ev,info:DB.info,lim:DB.lim,hist:DB.hist.map(function(x){return{at:x.at.toISOString(),rates:x.rates}})}}).then(function(r){if(bad(r))return false;if(msg)toast(msg);return true})}
+function shrink(file,cb){var r=new FileReader();r.onload=function(){var im=new Image();im.onload=function(){var m=700,sc=Math.min(1,m/Math.max(im.width,im.height)),c=document.createElement("canvas");c.width=Math.round(im.width*sc);c.height=Math.round(im.height*sc);
+  var x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);x.drawImage(im,0,0,c.width,c.height);cb(c.toDataURL("image/jpeg",.85))};im.onerror=function(){toast("Không đọc được ảnh này")};im.src=r.result};r.readAsDataURL(file)}
 
 /* ---- Âm thanh & hiệu ứng ---- */
 var soundOn=false,ctx=null;
@@ -205,24 +221,28 @@ function prizeView(k){var p=DB.prizes[k],el=$("#prize");el.innerHTML="";
   if(p.img){var im=document.createElement("img");im.src=p.img;im.alt=p.name;im.style.cssText="width:100%;height:100%;object-fit:cover";el.appendChild(im)}else el.textContent=p.emoji;
   $("#pname").textContent=p.name;$("#thx").textContent=DB.ev.thanks;$("#usedmsg").classList.add("hide")}
 $("#go").onclick=function(){
-  var err=$("#err"),c=$("#code").value.trim().toUpperCase();err.textContent="";
-  if(Date.now()<DB.lockUntil){err.textContent="Bạn nhập sai quá nhiều lần. Vui lòng thử lại sau ít phút.";return}
-  var ev=DB.ev,now=new Date().toISOString().slice(0,10);
-  if(!ev.active||(ev.start&&now<ev.start)||(ev.end&&now>ev.end)){err.textContent="Chương trình hiện chưa diễn ra hoặc đã kết thúc. Bạn vui lòng liên hệ ATRA GEMS nhé!";return}
-  var r=find(c);
-  if(r&&r.status==="off"){err.textContent="Mã vòng quay hiện không khả dụng. Bạn vui lòng liên hệ ATRA GEMS nhé!";return}
-  if(!r){DB.fails++;if(DB.fails>=5){DB.lockUntil=Date.now()+60000;DB.fails=0}err.textContent="Mã vòng quay không hợp lệ. Bạn vui lòng kiểm tra lại nhé!";return}
-  DB.fails=0;cur=r;
-  if(r.status==="used"){prizeView(r.prize);var um=$("#usedmsg");um.textContent="Mã vòng quay này đã được sử dụng rồi. Cảm ơn bạn đã tham gia chương trình!";um.classList.remove("hide");show("s-res");return}   /* tải lại hoặc đổi thiết bị: xem lại kết quả cũ */
-  drawWheel();show("s-wheel")};
+  var b=this,err=$("#err"),c=$("#code").value.trim().toUpperCase();err.textContent="";
+  if(!c){err.textContent="Bạn vui lòng nhập mã vòng quay nhé!";return}
+  b.disabled=true;
+  api("check",{code:c}).then(function(r){b.disabled=false;
+    if(r.error){err.textContent=r.error==="network"?"Không kết nối được. Bạn vui lòng thử lại nhé!":"Hệ thống đang bận. Bạn vui lòng thử lại sau nhé!";return}
+    var M={locked:"Bạn nhập sai quá nhiều lần. Vui lòng thử lại sau ít phút.",closed:"Chương trình hiện chưa diễn ra hoặc đã kết thúc. Bạn vui lòng liên hệ ATRA GEMS nhé!",off:"Mã vòng quay hiện không khả dụng. Bạn vui lòng liên hệ ATRA GEMS nhé!",invalid:"Mã vòng quay không hợp lệ. Bạn vui lòng kiểm tra lại nhé!"};
+    if(M[r.status]){err.textContent=M[r.status];return}
+    cur={code:c,status:r.status,prize:r.prize||null};
+    if(r.status==="used"){prizeView(r.prize);var um=$("#usedmsg");um.textContent="Mã vòng quay này đã được sử dụng rồi. Cảm ơn bạn đã tham gia chương trình!";um.classList.remove("hide");show("s-res");return}   /* tải lại hoặc đổi thiết bị: xem lại kết quả cũ */
+    drawWheel();show("s-wheel")})};
 $("#spin").onclick=function(){
-  if(!cur||cur.status!=="new")return;this.disabled=true;
+  var btn=this;if(!cur||cur.status!=="new")return;btn.disabled=true;
   /* Máy chủ chọn kết quả và khóa mã TRƯỚC khi vòng quay chuyển động */
-  var k=pick();if(!k){this.disabled=false;toast("Quà đã hết. Mã của bạn vẫn được giữ, vui lòng liên hệ ATRA GEMS.");return}cur.status="used";cur.prize=k;cur.at=new Date();
-  var idx=[];SLICES.forEach(function(s,i){if(s===k)idx.push(i)});var s=idx[Math.floor(Math.random()*idx.length)];
-  rot+=360*6+(360-(s*120+60))-(rot%360)+(Math.random()*70-35);
-  $("#wheel").style.transform="rotate("+rot+"deg)";beep([392,392,440]);
-  setTimeout(function(){beep([523,659,784]);$("#s-box").querySelector(".gift").classList.remove("open");$("#gift").style.opacity=1;show("s-box")},5300)};
+  api("spin",{code:cur.code}).then(function(r){
+    if(r.error||(r.status!=="ok"&&r.status!=="used"&&r.status!=="soldout")){btn.disabled=false;toast("Hệ thống đang bận. Bạn vui lòng thử lại nhé!");return}
+    if(r.status==="soldout"){btn.disabled=false;toast("Quà đã hết. Mã của bạn vẫn được giữ, vui lòng liên hệ ATRA GEMS.");return}
+    var k=r.prize;cur.status="used";cur.prize=k;
+    if(r.status==="used"){prizeView(k);var um=$("#usedmsg");um.textContent="Mã vòng quay này đã được sử dụng rồi. Cảm ơn bạn đã tham gia chương trình!";um.classList.remove("hide");show("s-res");btn.disabled=false;return}
+    var idx=[];SLICES.forEach(function(s,i){if(s===k)idx.push(i)});var s=idx[Math.floor(Math.random()*idx.length)];
+    rot+=360*6+(360-(s*120+60))-(rot%360)+(Math.random()*70-35);
+    $("#wheel").style.transform="rotate("+rot+"deg)";beep([392,392,440]);
+    setTimeout(function(){beep([523,659,784]);$("#s-box").querySelector(".gift").classList.remove("open");$("#gift").style.opacity=1;show("s-box")},5300)})};
 $("#gift").onclick=function(){var g=this;g.classList.add("open");beep([659,784,988,1318]);confetti();
   setTimeout(function(){prizeView(cur.prize);show("s-res");g.classList.remove("open");voice()},700)};
 $("#done").onclick=function(){stopVoice();cur=null;$("#code").value="";$("#spin").disabled=false;show("s-enter")};
@@ -230,10 +250,10 @@ $("#done").onclick=function(){stopVoice();cur=null;$("#code").value="";$("#spin"
 /* ---- Quản trị ---- */
 var tab="dash",filter="all",q="",rf={p:"all",d:"all",q:""};
 var TABS=[["dash","Tổng quan"],["codes","Mã quay"],["res","Kết quả"],["gifts","Quà tặng"],["info","Thông tin quà"],["snd","Âm thanh"],["rates","Tỷ lệ"],["qty","Số lượng"],["ev","Sự kiện"]];
-var PWH="7d6969adab1f2d187b7c265857557b8fd8b5b82a14bd7017cff24ca029f51173";
-function sha(t){return crypto.subtle.digest("SHA-256",new TextEncoder().encode(t)).then(function(b){return Array.from(new Uint8Array(b)).map(function(x){return x.toString(16).padStart(2,"0")}).join("")})}
-function login(){var le=$("#lerr");le.textContent="";
-  sha($("#pw").value).then(function(h){if(h===PWH){$("#login").classList.add("hide");$("#panel").classList.remove("hide");$("#pw").value="";render()}else le.textContent="Sai mật khẩu."},function(){le.textContent="Trình duyệt không hỗ trợ đăng nhập. Hãy mở trang bằng https."})}
+function login(){var le=$("#lerr");le.textContent="";PW=$("#pw").value;
+  api("login").then(function(r){
+    if(r.error){PW="";le.textContent=r.error==="auth"?"Sai mật khẩu.":r.error==="locked"?"Bạn nhập sai quá nhiều lần. Hãy thử lại sau ít phút.":r.error==="nokv"?"Chưa kết nối kho dữ liệu (xem hướng dẫn).":r.error==="nopw"?"Chưa đặt mật khẩu quản trị trên Vercel (xem hướng dẫn).":"Không kết nối được máy chủ.";return}
+    $("#login").classList.add("hide");$("#panel").classList.remove("hide");$("#pw").value="";le.textContent="";refresh()})}
 $("#lbtn").onclick=login;$("#pw").onkeydown=function(e){if(e.key==="Enter")login()};
 function stats(){var u=DB.codes.filter(function(c){return c.status==="used"}),n={flower:0,necklace:0,ring:0};u.forEach(function(c){n[c.prize]++});
   return{total:DB.codes.length,unused:DB.codes.filter(function(c){return c.status==="new"}).length,used:u.length,n:n,done:u.filter(function(c){return c.delivered}).length}}
@@ -258,14 +278,14 @@ function render(){
     h='<h2>Kết quả quay thưởng</h2><div class="row" style="margin-bottom:8px"><input id="rq" placeholder="Tìm mã" value="'+esc(rf.q)+'" style="flex:1;min-width:120px"><select id="rp" style="width:auto"><option value="all">Mọi quà</option>'+KEYS.map(function(k){return '<option value="'+k+'">'+esc(DB.prizes[k].name)+'</option>'}).join("")+'</select><select id="rd" style="width:auto"><option value="all">Mọi trạng thái</option><option value="n">Chưa giao</option><option value="y">Đã giao</option></select></div>'+(used.length?'<div class="scroll"><table><tr><th>Mã quay</th><th>Phần thưởng</th><th>Thời gian</th><th>Giao quà</th></tr>'+used.map(function(c){
       return '<tr><td>'+esc(c.code)+'</td><td>'+esc(DB.prizes[c.prize].name)+'</td><td>'+c.at.toLocaleString("vi-VN")+'</td><td><button class="ghost mini" data-dl="'+esc(c.code)+'">'+(c.delivered?"✅ Đã giao (bấm để hủy)":"Đánh dấu đã giao")+'</button></td></tr>'}).join("")+'</table></div>':'<p class="soft">Chưa có lượt quay nào. Các lượt quay của khách sẽ hiện ở đây.</p>')}
   if(tab==="gifts"){
-    h='<h2>Quà tặng</h2>'+KEYS.map(function(k){var p=DB.prizes[k];return '<div class="row field"><div class="thumb">'+(p.img?'<img class="thumb" src="'+p.img+'" alt="">':p.emoji)+'</div><div style="flex:1;min-width:150px"><input data-nm="'+k+'" value="'+esc(p.name)+'" aria-label="Tên quà"><div class="row" style="margin-top:6px"><label class="ghost mini">Tải ảnh<input type="file" accept="image/*" data-up="'+k+'" hidden></label>'+(p.img?'<button class="ghost mini" data-rm="'+k+'">Xóa ảnh</button>':"")+'</div></div></div>'}).join("")+'<p class="soft">Ảnh mới sẽ hiện ngay ở vòng quay và màn hình kết quả của khách.</p>'}
+    h='<h2>Quà tặng</h2>'+KEYS.map(function(k){var p=DB.prizes[k];return '<div class="row field"><div class="thumb">'+(p.img?'<img class="thumb" src="'+p.img+'" alt="">':p.emoji)+'</div><div style="flex:1;min-width:150px"><input data-nm="'+k+'" value="'+esc(p.name)+'" aria-label="Tên quà"><div class="row" style="margin-top:6px"><label class="ghost mini">Tải ảnh<input type="file" accept="image/*" data-up="'+k+'" hidden></label>'+(p.img?'<button class="ghost mini" data-rm="'+k+'">Xóa ảnh</button>':"")+'</div></div></div>'}).join("")+'<p class="soft">Ảnh được lưu trên máy chủ, hiện cho mọi khách ở màn hình kết quả và được giữ lại mãi cho đến khi bạn bấm Xóa ảnh.</p>'}
   if(tab==="rates"){
     h='<h2>Tỷ lệ trúng thưởng</h2>'+KEYS.map(function(k){return '<div class="field"><label>'+esc(DB.prizes[k].name)+' (%)</label><input type="number" min="0" max="100" data-rt="'+k+'" value="'+DB.prizes[k].rate+'"></div>'}).join("")+
       '<div class="err" id="rerr"></div><button class="cta" id="sv">Lưu tỷ lệ</button><p class="soft">Tổng phải bằng 100%. Các lượt quay đã xong không bị ảnh hưởng. Muốn giới hạn số quà, vào tab Số lượng.</p><h3>Lịch sử cấu hình</h3>'+DB.hist.map(function(x){return '<p class="soft" style="margin:4px 0">'+x.at.toLocaleString("vi-VN")+": "+esc(x.rates)+'</p>'}).join("")}
   if(tab==="info"){var n=DB.info;
     h='<h2>Thông tin quà tặng trên trang</h2><p class="soft">Nội dung này hiện ở trang khách, ngay dưới nút Tham gia.</p><div class="field"><label>Tiêu đề</label><input id="i1" value="'+esc(n.title)+'"></div><div class="field"><label>Nội dung</label><textarea id="i2" rows="6">'+esc(n.text)+'</textarea></div><label class="row"><input type="checkbox" id="i3" style="width:auto"'+(n.show?" checked":"")+'> Hiển thị trên trang khách</label><button class="cta" id="ivs">Đăng thông tin quà</button>'}
   if(tab==="snd"){var rows=[["music","Nhạc nền"],["flower","Giọng chúc mừng: "+DB.prizes.flower.name],["necklace","Giọng chúc mừng: "+DB.prizes.necklace.name],["ring","Giọng chúc mừng: "+DB.prizes.ring.name]];
-    h='<h2>Giọng nói chúc mừng và nhạc nền</h2><p class="soft">Hỗ trợ MP3, WAV, M4A. Chưa tải file thì website vẫn chạy bình thường.</p>'+rows.map(function(r){var a=DB.audio[r[0]];
+    h='<h2>Giọng nói chúc mừng và nhạc nền</h2><p class="soft">Hỗ trợ MP3, WAV, M4A. Lưu ý: file âm thanh chỉ nghe thử được trong lúc bạn đang mở trang, chưa được lưu cho khách. Chưa tải file thì website vẫn chạy bình thường.</p>'+rows.map(function(r){var a=DB.audio[r[0]];
       return '<div class="field"><label>'+esc(r[1])+' <span class="pill '+(a.url?"ok":"off")+'">'+(a.url?"Đã tải":"Chưa tải")+'</span></label>'+(a.url?'<audio controls src="'+a.url+'" style="width:100%"></audio>':"")+'<div class="row" style="margin-top:6px"><label class="ghost mini">'+(a.url?"Thay file":"Tải file")+'<input type="file" accept=".mp3,.wav,.m4a,audio/*" data-au="'+r[0]+'" hidden></label>'+(a.url?'<button class="ghost mini" data-aon="'+r[0]+'">'+(a.on?"Đang bật":"Đang tắt")+'</button><button class="ghost mini" data-adel="'+r[0]+'">Xóa</button>':"")+'</div></div>'}).join("")}
   if(tab==="qty"){var s2=stats();
     h='<h2>Số lượng quà tặng</h2><label class="row" style="margin:8px 0"><input type="checkbox" id="unl" style="width:auto"'+(DB.lim.unlimited?" checked":"")+'> Không giới hạn số lượng quà (mặc định)</label><div class="scroll"><table><tr><th>Quà</th><th>Đã trúng</th><th>Đã giao</th><th>Chưa giao</th><th>Giới hạn</th><th>Còn lại</th></tr>'+KEYS.map(function(k){var dl=DB.codes.filter(function(c){return c.prize===k&&c.delivered}).length;
@@ -274,32 +294,34 @@ function render(){
     h='<h2>Nội dung sự kiện</h2><div class="field"><label>Tên sự kiện</label><input id="e1" value="'+esc(e.name)+'"></div><div class="field"><label>Lời chào mừng</label><textarea id="e2" rows="3">'+esc(e.welcome)+'</textarea></div><div class="field"><label>Lời cảm ơn</label><textarea id="e3" rows="5">'+esc(e.thanks)+'</textarea></div><div class="row"><div class="field" style="flex:1"><label>Ngày bắt đầu</label><input type="date" id="e4" value="'+e.start+'"></div><div class="field" style="flex:1"><label>Ngày kết thúc</label><input type="date" id="e5" value="'+e.end+'"></div></div><div class="field"><label>Màu chủ đạo</label><input type="color" id="e6" value="'+e.color+'" style="height:44px;padding:4px"></div><label class="row"><input type="checkbox" id="e7" style="width:auto"'+(e.active?" checked":"")+'> Sự kiện đang diễn ra</label><button class="cta" id="evs">Lưu nội dung sự kiện</button>'}
   v.innerHTML=h;bind()}
 function bind(){
-  var mk=$("#mk");if(mk)mk.onclick=function(){var n=Math.max(1,Math.min(50,+$("#qty").value||1)),nt=$("#nt").value,out=[];
-    for(var i=0;i<n;i++){var c=newCode();DB.codes.unshift({code:c,status:"new",note:nt,prize:null,at:null,delivered:false});out.push(c)}
-    var all=out.join("\n");render();var f=$("#fresh");f.innerHTML='<div class="field"><label>Mã vừa tạo</label><textarea rows="'+Math.min(n,6)+'" readonly>'+esc(all)+'</textarea><button class="ghost mini" id="cpall" style="margin-top:6px">Sao chép tất cả</button></div>';
-    $("#cpall").onclick=function(){copy(all)}};
+  var mk=$("#mk");if(mk)mk.onclick=function(){var n=Math.max(1,Math.min(50,+$("#qty").value||1)),nt=$("#nt").value;mk.disabled=true;
+    api("makeCodes",{qty:n,note:nt}).then(function(r){if(bad(r)){mk.disabled=false;return}
+      var all=r.codes.join("\n");refresh().then(function(){var f=$("#fresh");if(!f)return;f.innerHTML='<div class="field"><label>Mã vừa tạo</label><textarea rows="'+Math.min(r.codes.length,6)+'" readonly>'+esc(all)+'</textarea><button class="ghost mini" id="cpall" style="margin-top:6px">Sao chép tất cả</button></div>';
+        $("#cpall").onclick=function(){copy(all)}})})};
   var s=$("#srch");if(s)s.oninput=function(){q=s.value;var p=s.selectionStart;render();var n=$("#srch");n.focus();n.setSelectionRange(p,p)};
   var fl=$("#flt");if(fl){fl.value=filter;fl.onchange=function(){filter=fl.value;render()}}
   document.querySelectorAll("[data-cp]").forEach(function(b){b.onclick=function(){copy(b.dataset.cp)}});
-  document.querySelectorAll("[data-off]").forEach(function(b){b.onclick=function(){find(b.dataset.off).status="off";render()}});
-  document.querySelectorAll("[data-dl]").forEach(function(b){b.onclick=function(){var c=find(b.dataset.dl);c.delivered=!c.delivered;render()}});
-  document.querySelectorAll("[data-nm]").forEach(function(i){i.onchange=function(){DB.prizes[i.dataset.nm].name=i.value||DB.prizes[i.dataset.nm].name;toast("Đã lưu tên quà")}});
-  document.querySelectorAll("[data-up]").forEach(function(i){i.onchange=function(){var f=i.files[0];if(!f)return;var r=new FileReader();r.onload=function(){DB.prizes[i.dataset.up].img=r.result;render();toast("Đã cập nhật ảnh")};r.readAsDataURL(f)}});
-  document.querySelectorAll("[data-rm]").forEach(function(b){b.onclick=function(){DB.prizes[b.dataset.rm].img=null;render()}});
+  document.querySelectorAll("[data-off]").forEach(function(b){b.onclick=function(){api("codeOff",{code:b.dataset.off}).then(function(r){if(!bad(r))refresh()})}});
+  document.querySelectorAll("[data-dl]").forEach(function(b){b.onclick=function(){var c=find(b.dataset.dl);api("deliver",{code:c.code,value:!c.delivered}).then(function(r){if(!bad(r))refresh()})}});
+  document.querySelectorAll("[data-nm]").forEach(function(i){i.onchange=function(){var k=i.dataset.nm;DB.prizes[k].name=(i.value||"").trim()||DB.prizes[k].name;saveCfg("Đã lưu tên quà")}});
+  document.querySelectorAll("[data-up]").forEach(function(i){i.onchange=function(){var f=i.files[0],k=i.dataset.up;if(!f)return;
+    shrink(f,function(d){toast("Đang lưu ảnh...");api("setImg",{key:k,img:d}).then(function(r){if(bad(r))return;DB.prizes[k].img=d;render();toast("Đã lưu ảnh. Ảnh được giữ lại cho đến khi bạn xóa.")})})}});
+  document.querySelectorAll("[data-rm]").forEach(function(b){b.onclick=function(){if(!confirm("Xóa ảnh này? Ảnh sẽ biến mất khỏi website của khách."))return;var k=b.dataset.rm;api("delImg",{key:k}).then(function(r){if(bad(r))return;DB.prizes[k].img=null;render();toast("Đã xóa ảnh")})}});
   var rq=$("#rq");if(rq){rq.onchange=function(){rf.q=rq.value;render()};$("#rp").value=rf.p;$("#rp").onchange=function(){rf.p=this.value;render()};$("#rd").value=rf.d;$("#rd").onchange=function(){rf.d=this.value;render()}}
   document.querySelectorAll("[data-au]").forEach(function(i){i.onchange=function(){var f=i.files[0];if(!f)return;DB.audio[i.dataset.au]={url:URL.createObjectURL(f),on:true,name:f.name};applyMusic();render();toast("Đã tải âm thanh. Hãy nghe thử nhé.")}});
   document.querySelectorAll("[data-aon]").forEach(function(b){b.onclick=function(){var a=DB.audio[b.dataset.aon];a.on=!a.on;applyMusic();render()}});
   document.querySelectorAll("[data-adel]").forEach(function(b){b.onclick=function(){DB.audio[b.dataset.adel]={url:null,on:true,name:""};applyMusic();render()}});
-  var ub=$("#unl");if(ub)ub.onchange=function(){DB.lim.unlimited=ub.checked;render()};
-  document.querySelectorAll("[data-mx]").forEach(function(i){i.onchange=function(){DB.lim.max[i.dataset.mx]=Math.max(0,+i.value||0);render()}});
-  var iv=$("#ivs");if(iv)iv.onclick=function(){DB.info={show:$("#i3").checked,title:$("#i1").value,text:$("#i2").value};applyInfo();toast("Đã đăng thông tin quà tặng")};
-  var es=$("#evs");if(es)es.onclick=function(){DB.ev={name:$("#e1").value,welcome:$("#e2").value,thanks:$("#e3").value,start:$("#e4").value,end:$("#e5").value,color:$("#e6").value,active:$("#e7").checked};applyEv();toast("Đã lưu nội dung sự kiện")};
-  var sv=$("#sv");if(sv)sv.onclick=function(){var v={},t=0,bad=false;document.querySelectorAll("[data-rt]").forEach(function(i){var n=Number(i.value);if(!(n>=0))bad=true;v[i.dataset.rt]=n;t+=n});
-    if(bad){$("#rerr").textContent="Tỷ lệ không được âm.";return}
+  var ub=$("#unl");if(ub)ub.onchange=function(){DB.lim.unlimited=ub.checked;saveCfg().then(render)};
+  document.querySelectorAll("[data-mx]").forEach(function(i){i.onchange=function(){DB.lim.max[i.dataset.mx]=Math.max(0,+i.value||0);saveCfg().then(render)}});
+  var iv=$("#ivs");if(iv)iv.onclick=function(){DB.info={show:$("#i3").checked,title:$("#i1").value,text:$("#i2").value};applyInfo();saveCfg("Đã đăng thông tin quà tặng")};
+  var es=$("#evs");if(es)es.onclick=function(){DB.ev={name:$("#e1").value,welcome:$("#e2").value,thanks:$("#e3").value,start:$("#e4").value,end:$("#e5").value,color:$("#e6").value,active:$("#e7").checked};applyEv();saveCfg("Đã lưu nội dung sự kiện")};
+  var sv=$("#sv");if(sv)sv.onclick=function(){var v={},t=0,bd=false;document.querySelectorAll("[data-rt]").forEach(function(i){var n=Number(i.value);if(!(n>=0))bd=true;v[i.dataset.rt]=n;t+=n});
+    if(bd){$("#rerr").textContent="Tỷ lệ không được âm.";return}
     if(Math.abs(t-100)>0.001){$("#rerr").textContent="Tổng hiện tại là "+t+"%. Tổng phải bằng 100% mới lưu được.";return}
-    KEYS.forEach(function(k){DB.prizes[k].rate=v[k]});DB.hist.unshift({at:new Date(),rates:KEYS.map(function(k){return DB.prizes[k].name+" "+v[k]+"%"}).join(", ")});$("#rerr").textContent="";toast("Đã lưu tỷ lệ mới cho các lượt quay sau");render()}}
+    KEYS.forEach(function(k){DB.prizes[k].rate=v[k]});DB.hist.unshift({at:new Date(),rates:KEYS.map(function(k){return DB.prizes[k].name+" "+v[k]+"%"}).join(", ")});$("#rerr").textContent="";
+    saveCfg("Đã lưu tỷ lệ mới cho các lượt quay sau").then(render)}}
 function copy(t){(navigator.clipboard?navigator.clipboard.writeText(t):Promise.reject()).then(function(){toast("Đã sao chép")},function(){toast("Hãy bôi đen và sao chép thủ công")})}
-applyEv();applyInfo();
+applyEv();applyInfo();loadPublic();
 })();
 </script>
 </body>
